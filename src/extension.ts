@@ -156,7 +156,11 @@ export function activate(context: vscode.ExtensionContext) {
     watchers = [];
     const config = vscode.workspace.getConfiguration("cssAction");
     const configured = config.get<string | string[]>("variablesFile");
-    const files = typeof configured === "string" ? [configured] : configured || [];
+    const files = typeof configured === "string"
+      ? [configured]
+      : Array.isArray(configured)
+        ? configured
+        : [];
     // Preserve the existing first-workspace-folder path convention.
     const folders = vscode.workspace.workspaceFolders;
     const folder = folders && folders[0];

@@ -177,3 +177,21 @@ test('leading-slash file paths retain legacy workspace-relative behavior', async
     h.context.subscriptions.forEach(item => item.dispose());
   }
 });
+
+
+test('non-string and non-array variablesFile values are safely ignored', async () => {
+  for (const invalid of [{}, 123, true, null]) {
+    const h = setup(invalid, { '/project/color.scss': '$primary: red;' });
+    await h.ready;
+    assert.equal((await h.labels()).length, 0);
+    assert.equal(h.state.reads.length, 0);
+    assert.equal(h.state.watchers.length, 0);
+    h.config.variablesFile = 'color.scss';
+    h.change('cssAction.variablesFile');
+    assert.deepEqual(Array.from(await h.labels()), ['$primary']);
+    h.config.variablesFile = invalid;
+    h.change('cssAction.variablesFile');
+    assert.equal((await h.labels()).length, 0);
+    h.context.subscriptions.forEach(item => item.dispose());
+  }
+});
