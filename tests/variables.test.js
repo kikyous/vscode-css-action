@@ -166,3 +166,14 @@ test('registered languages have matching activation events and command activatio
   }
   h.context.subscriptions.forEach(item => item.dispose());
 });
+
+
+test('leading-slash file paths retain legacy workspace-relative behavior', async () => {
+  for (const setting of ['/src/style/variables.scss', ['/src/style/variables.scss', 'src/style/variables.scss']]) {
+    const h = setup(setting, { '/project/src/style/variables.scss': '$legacy: red;' });
+    assert.deepEqual(Array.from(await h.labels()), ['$legacy']);
+    assert.deepEqual(h.state.reads, ['/project/src/style/variables.scss']);
+    assert.equal(h.state.watchers[0].pattern.base, '/project/src/style');
+    h.context.subscriptions.forEach(item => item.dispose());
+  }
+});

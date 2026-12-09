@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { promises as fs } from "fs";
-import { basename, dirname, resolve } from "path";
+import { basename, dirname, join } from "path";
 import { render } from 'ejs';
 import tinycolor from 'tinycolor2';
 
@@ -158,10 +158,11 @@ export function activate(context: vscode.ExtensionContext) {
     const configured = config.get<string | string[]>("variablesFile");
     const files = typeof configured === "string" ? [configured] : configured || [];
     // Preserve the existing first-workspace-folder path convention.
-    const folder = vscode.workspace.workspaceFolders?.[0];
+    const folders = vscode.workspace.workspaceFolders;
+    const folder = folders && folders[0];
     paths = folder ? Array.from(new Set(files
       .filter((file) => typeof file === "string" && file.trim().length > 0)
-      .map((file) => resolve(folder.uri.fsPath, file)))) : [];
+      .map((file) => join(folder.uri.fsPath, file)))) : [];
     for (const path of paths) {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(dirname(path), basename(path))
