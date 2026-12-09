@@ -24,8 +24,11 @@
       "title": "Css Action",
       "properties": {
         "cssAction.variablesFile": {
-          "type": "string",
-          "description": "style variables file path."
+          "type": ["string", "array"],
+          "items": {
+            "type": "string"
+          },
+          "description": "One or more style variable file paths, relative to the first workspace folder."
         },
         "cssAction.rootFontSize": {
           "type": "integer",
@@ -64,18 +67,25 @@
 		]
   },
   "activationEvents": [
+    "onLanguage:css",
     "onLanguage:scss",
     "onLanguage:less",
-    "onLanguage:vue"
+    "onLanguage:vue",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescriptreact",
+    "onCommand:cssAction.pickVariable"
   ],
 	"main": "./dist/extension.js",
 	"scripts": {
 		"vscode:prepublish": "npm run package",
 		"dev": "webpack --mode development --devtool source-map --watch ",
 		"package": "webpack --mode production",
-		"test-compile": "tsc -p ./"
+		"build:debug": "webpack --mode development --devtool source-map",
+		"test-compile": "tsc -p ./",
+		"test": "node --test tests/*.test.js"
 	},
   "devDependencies": {
+    "acorn": "^7.4.0",
     "@types/ejs": "^3.0.5",
     "@types/node": "^16.11.7",
     "@types/tinycolor2": "^1.4.3",

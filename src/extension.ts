@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
-import { readFileSync } from "fs";
-import { join } from "path";
+import { promises as fs } from "fs";
+import { basename, dirname, join } from "path";
 import { render } from 'ejs';
 import tinycolor from 'tinycolor2';
 
@@ -9,8 +9,16 @@ enum BultinTemplateVar {
   varName = "_VAR_NAME_",
   matchedText = "_MATCHED_TEXT_",
 }
-let variablesFilePath: string | undefined;
 let variableMapper = new Map<string, Set<string>>();
+let variablesReady: Promise<void> = Promise.resolve();
+
+async function waitForVariables() {
+  let pending: Promise<void>;
+  do {
+    pending = variablesReady;
+    await pending;
+  } while (pending !== variablesReady);
+}
 let rootFontSize: number;
 let pxReplaceOptions: string[];
 let colorReplaceOptions: string[];
@@ -34,8 +42,8 @@ function normalizeColorValue(str: string) {
   }
 }
 
-function getVariablesMapper(path: string) {
-  const text = readFileSync(path, { encoding: "utf8" });
+async function getVariablesMapper(path: string) {
+  const text = await fs.readFile(path, { encoding: "utf8" });
   const matches = text.matchAll(/(?<!\/\/\s*)((?:\$|@|--)[\w-]+)\s*:[ \t]*([^;\n]+)/gi);
   const varMapper = new Map<string, Set<string>>();
   if (matches) {
@@ -74,6 +82,7 @@ const renderOptions = (optionTpls: string[], varNames: Set<string>, context: any
 };
 
 export async function showQuickPick() {
+  await waitForVariables();
   const quickPick = vscode.window.createQuickPick();
   quickPick.matchOnDescription = true;
   quickPick.ignoreFocusOut = true;
@@ -93,7 +102,7 @@ export async function showQuickPick() {
     quickPick.hide();
     const selected = i[0];
     const editor = vscode.window.activeTextEditor;
-    if (!editor) {
+    if (!editor || !selected) {
       return;
     }
     const text = selected.label;
@@ -101,50 +110,107 @@ export async function showQuickPick() {
   });
 }
 
-function init(context: vscode.ExtensionContext) {
-  const workbenchConfig = vscode.workspace.getConfiguration("cssAction");
-  variablesFilePath = workbenchConfig.get<string>("variablesFile");
-  rootFontSize = workbenchConfig.get<number>("rootFontSize")!;
-  pxReplaceOptions = workbenchConfig.get<string[]>("pxReplaceOptions")!;
-  colorReplaceOptions = workbenchConfig.get<string[]>("colorReplaceOptions")!;
+export function activate(context: vscode.ExtensionContext) {
+  const output = vscode.window.createOutputChannel("CSS Action");
+  let watchers: vscode.FileSystemWatcher[] = [];
+  let paths: string[] = [];
+  let revision = 0;
 
-  context.subscriptions.forEach((s) => s.dispose());
+  const refreshVariables = () => {
+    const currentRevision = ++revision;
+    // Never offer variables from a previous configuration while loading.
+    variableMapper = new Map();
+    variablesReady = Promise.all(paths.map(async (path) => {
+      try {
+        return await getVariablesMapper(path);
+      } catch (error) {
+        output.appendLine(`Unable to read variables from ${path}: ${String(error)}`);
+        return new Map<string, Set<string>>();
+      }
+    })).then((mappers) => {
+      // A configuration change or another file event may finish before this read.
+      if (currentRevision !== revision) {
+        return;
+      }
+      const merged = new Map<string, Set<string>>();
+      for (const mapper of mappers) {
+        mapper.forEach((names, value) => {
+          const combined = merged.get(value) || new Set<string>();
+          names.forEach((name) => combined.add(name));
+          merged.set(value, combined);
+        });
+      }
+      variableMapper = merged;
+    });
+  };
 
-  if (variablesFilePath) {
-    const fullPath = join(
-      vscode.workspace.workspaceFolders![0].uri.fsPath || "",
-      variablesFilePath
-    );
+  const updateOptions = () => {
+    const config = vscode.workspace.getConfiguration("cssAction");
+    rootFontSize = config.get<number>("rootFontSize")!;
+    pxReplaceOptions = config.get<string[]>("pxReplaceOptions")!;
+    colorReplaceOptions = config.get<string[]>("colorReplaceOptions")!;
+  };
 
-    variableMapper = getVariablesMapper(fullPath);
-
-    context.subscriptions.push(
-      vscode.languages.registerCodeActionsProvider(
-        ColorVarReplacer.documentSelectors,
-        new ColorVarReplacer(),
-        {
-          providedCodeActionKinds: ColorVarReplacer.providedCodeActionKinds,
-        }
-      )
-    );
-  }
+  const updateFiles = () => {
+    watchers.forEach((watcher) => watcher.dispose());
+    watchers = [];
+    const config = vscode.workspace.getConfiguration("cssAction");
+    const configured = config.get<string | string[]>("variablesFile");
+    const files = typeof configured === "string"
+      ? [configured]
+      : Array.isArray(configured)
+        ? configured
+        : [];
+    // Preserve the existing first-workspace-folder path convention.
+    const folders = vscode.workspace.workspaceFolders;
+    const folder = folders && folders[0];
+    paths = folder ? Array.from(new Set(files
+      .filter((file) => typeof file === "string" && file.trim().length > 0)
+      .map((file) => join(folder.uri.fsPath, file)))) : [];
+    for (const path of paths) {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(dirname(path), basename(path))
+      );
+      watcher.onDidCreate(refreshVariables);
+      watcher.onDidChange(refreshVariables);
+      watcher.onDidDelete(refreshVariables);
+      watchers.push(watcher);
+    }
+    refreshVariables();
+  };
 
   context.subscriptions.push(
+    output,
+    new vscode.Disposable(() => {
+      ++revision;
+      watchers.forEach((watcher) => watcher.dispose());
+      variableMapper.clear();
+    }),
+    vscode.languages.registerCodeActionsProvider(
+      ColorVarReplacer.documentSelectors,
+      new ColorVarReplacer(),
+      { providedCodeActionKinds: ColorVarReplacer.providedCodeActionKinds }
+    ),
     vscode.languages.registerCodeActionsProvider(
       PxReplacer.documentSelectors,
       new PxReplacer(),
-      {
-        providedCodeActionKinds: PxReplacer.providedCodeActionKinds,
+      { providedCodeActionKinds: PxReplacer.providedCodeActionKinds }
+    ),
+    vscode.commands.registerCommand('cssAction.pickVariable', showQuickPick),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("cssAction")) {
+        return;
       }
-    )
+      updateOptions();
+      if (event.affectsConfiguration("cssAction.variablesFile")) {
+        updateFiles();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(updateFiles)
   );
-
-  context.subscriptions.push(vscode.commands.registerCommand('cssAction.pickVariable', showQuickPick));
-}
-
-export function activate(context: vscode.ExtensionContext) {
-  init(context);
-  vscode.workspace.onDidChangeConfiguration(() => init(context));
+  updateOptions();
+  updateFiles();
+  return variablesReady;
 }
 
 abstract class RegexReplacer implements vscode.CodeActionProvider {
@@ -155,18 +221,18 @@ abstract class RegexReplacer implements vscode.CodeActionProvider {
     { language: "scss" },
     { language: "less" },
     { language: "vue" },
-    { language: "jsx" },
-    { language: "tsx" },
+    { language: "javascriptreact" },
+    { language: "typescriptreact" },
   ];
 
   public static readonly providedCodeActionKinds = [
     vscode.CodeActionKind.QuickFix,
   ];
 
-  public provideCodeActions(
+  public async provideCodeActions(
     document: vscode.TextDocument,
     range: vscode.Range
-  ): vscode.CodeAction[] | undefined {
+  ): Promise<vscode.CodeAction[] | undefined> {
     const [matchResult, line] = this.isMatchRegex(document, range);
     if (!matchResult) {
       return;
@@ -179,6 +245,7 @@ abstract class RegexReplacer implements vscode.CodeActionProvider {
       lineRange.start.translate(0, matchResult.index + originText.length)
     );
 
+    await waitForVariables();
     const targetTexts = this.getReplaceTargets(originText);
 
     const fixes = targetTexts.map((targetText) =>
